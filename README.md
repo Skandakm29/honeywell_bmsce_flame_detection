@@ -29,6 +29,7 @@ YOLOv9-S-TI-Lite: [completed lab results and reproduction](docs/RESULTS_YOLOV9.m
 
 The full_v1 baseline completed 20 epochs on Colab T4. Selected epoch 17: AP50 62.69%, AP50:95 32.92% on a 2,000-image validation subset. This is a baseline, not production acceptance. Held-out testing and TI/video integration remain pending.
 
+- Week 4 obstruction: [docs/WEEK4_OBSTRUCTION.md](docs/WEEK4_OBSTRUCTION.md); Week 5 camera tamper / health: [docs/WEEK5_TAMPER.md](docs/WEEK5_TAMPER.md); Week 6 evidence, event log, heartbeat, outputs, HUD: [docs/WEEK6_EVENTS.md](docs/WEEK6_EVENTS.md)
 - [Start here: teammate / AI-agent handoff](docs/PROJECT_STATUS.md)
 - [Setup and execution](docs/SETUP.md)
 - [Dataset and frozen splits](docs/DATASET.md)

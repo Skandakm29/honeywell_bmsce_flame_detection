@@ -50,9 +50,11 @@ class SceneMonitor:
             mask[a[1]:b[1], a[0]:b[0]] = True
         return mask
 
-    def update(self, frame, t, exclude_boxes=None, flame=None):
+    def update(self, frame, t, exclude_boxes=None, flame=None, hold=None):
         """exclude_boxes: [M, >=4] xyxy in frame pixels that must never count as obstruction (flame detections).
         flame: the Week 2 alarm's output for this frame (src/flame_alarm.py), for the fire visibility check.
+        hold: a reason string while Week 5 owns the view (lens covered, camera moved, frozen, stream lost): zone
+        alarms are paused like VIEW CHANGED, so one event gives one fault (state 'tamper_hold').
 
         Returns dict(state, zones={name: dict(blocked_pct, persistent_pct, active, area_m2)}, frame_pct,
         events=[finished events], cells, dwell, blobs, foreground_pct, gain, excluded_pct)."""
@@ -81,17 +83,18 @@ class SceneMonitor:
             self.blind_map = BlindMap(self.grid, np.maximum(persist, 1e-9))
         if result['state'] == 'ready' and self.require_confirmation and not self.confirmed:
             result['state'] = 'awaiting_confirmation'
-        if result['state'] == 'ready' and result['view_changed']:
-            # The learned scene no longer matches the view: no obstruction is judged (nothing new can alarm, open
-            # alarms are closed), the blind map pauses and cell timers restart once the view is back.
+        result['tamper_hold'] = hold or None
+        if result['state'] == 'ready' and (result['view_changed'] or hold):
+            # The learned scene no longer matches the view (or Week 5 owns it): no obstruction is judged (nothing
+            # new can alarm, open alarms are closed), the blind map pauses and cell timers restart once it is back.
             events = [e for e in (a.close(t) for a in self.alarms.values()) if e]
             self.timers.reset()
             self._freeze = None
             self.blind_map.pause()
             zones = {z.name: dict(blocked_pct=0., persistent_pct=0., active=False, area_m2=None)
                      for z in self.config.zones}
-            return dict(result, state='view_changed', zones=zones, frame_pct=0., events=events, cells=None,
-                        dwell=None)
+            return dict(result, state='view_changed' if result['view_changed'] else 'tamper_hold', zones=zones,
+                        frame_pct=0., events=events, cells=None, dwell=None)
         if result['state'] != 'ready':
             self.blind_map.pause()
             zones = {z.name: dict(blocked_pct=0., persistent_pct=0., active=False, area_m2=None)
