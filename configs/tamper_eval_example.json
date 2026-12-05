@@ -1,0 +1,21 @@
+{
+  "_comment": "Example for scripts/evaluate_tamper_clips.py, one clip per test in docs/WEEK5_TAMPER.md (review section 10). Paths are relative to this file; test_clips/ is git-ignored. Replace the times with what you noted (start = when the tamper is in place, end = when it is removed). tamper: [] = no tampering expected; null = not labelled. With 'model' set, live_flame.py runs with flame detection and needs an approved reference (camera_id + reference_dir); without it, reference_from builds an unapproved reference from the first seconds of each clip.",
+  "settings": {
+    "config": "tamper/tamper_v1.json",
+    "camera_id": "cam1",
+    "reference_dir": "../references",
+    "recover_limit_s": 30
+  },
+  "clips": [
+    {"video": "../test_clips/w5_long_no_tamper_12h.mp4", "scenario": "8-24 h, no tampering, incl. lights change", "tamper": []},
+    {"video": "../test_clips/w5_hand_on_lens.mp4", "scenario": "hand on the lens", "tamper": [{"start": 10, "end": 25, "states": ["LENS_COVERED"]}]},
+    {"video": "../test_clips/w5_board_1m.mp4", "scenario": "textured board 1 m in front (W4 owns it)", "tamper": []},
+    {"video": "../test_clips/w5_smear.mp4", "scenario": "spray / smear / clear tape on the lens", "tamper": [{"start": 10, "end": 40, "states": ["LENS_COVERED", "DEFOCUSED"]}]},
+    {"video": "../test_clips/w5_torch.mp4", "scenario": "torch shone into the lens", "tamper": [{"start": 10, "end": 30, "states": ["TOO_BRIGHT"]}]},
+    {"video": "../test_clips/w5_vibration.mp4", "scenario": "tap the mount, fan on the table", "tamper": []},
+    {"video": "../test_clips/w5_slow_drift.mp4", "scenario": "camera moved slowly over minutes", "tamper": [{"start": 60, "end": 300, "states": ["VIEW_CHANGED"]}]},
+    {"video": "../test_clips/w5_moved_and_back.mp4", "scenario": "camera moved, then put back", "tamper": [{"start": 10, "end": 30, "states": ["VIEW_CHANGED"]}]},
+    {"video": "../test_clips/w5_fire_smoke.mp4", "scenario": "real fire with smoke, no tampering", "tamper": []},
+    {"video": "../test_clips/w5_lights_off.mp4", "scenario": "lights switched off (no night reference)", "tamper": null}
+  ]
+}

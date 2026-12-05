@@ -62,6 +62,8 @@ def zone_lines(monitor, out, ready_s=None, t=None):
     if out.get('view_changed'):
         lines.append(('VIEW CHANGED: the camera view moved or changed - obstruction alarms paused; check camera, '
                       're-learn', (0, 165, 255)))
+    if out.get('state') == 'tamper_hold':
+        lines.append((f'zone alarms paused: camera fault owns the view ({out["tamper_hold"]})', (0, 165, 255)))
     if visibility.get('visibility_compromised'):
         last = min(f['last_seen'] for f in visibility['fires'] if f['state'] == 'compromised')
         lines.append((f'PREVIOUSLY DETECTED FIRE - VISIBILITY COMPROMISED: its area is covered (last seen at '

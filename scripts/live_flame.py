@@ -276,6 +276,24 @@ def main():
     zone.add_argument('--zone-deep-sync', action='store_true',
                       help='Run DINOv2 in the main loop (reproducible video runs). Default for a live camera: '
                            'a background thread, so flame detection never waits')
+    tamper = parser.add_argument_group('camera tamper / health (Week 5, src/tamper; docs/WEEK5_TAMPER.md)')
+    tamper.add_argument('--tamper', type=Path, nargs='?', const=ROOT / 'configs/tamper/tamper_v1.json',
+                        help='Turn on the camera checks (lens covered, moved, defocused, frozen, stream lost, too '
+                             'bright/dark) against the APPROVED reference view (scripts/approve_reference.py). '
+                             'Optional value: the settings file (default configs/tamper/tamper_v1.json). Off by '
+                             'default; without it every output is unchanged.')
+    tamper.add_argument('--camera-id', default='cam1', help='Whose approved reference to load')
+    tamper.add_argument('--reference-dir', type=Path, default=ROOT / 'references')
+    events = parser.add_argument_group('events, evidence, heartbeat, outputs, HUD (Week 6; docs/WEEK6_EVENTS.md)')
+    events.add_argument('--events', action='store_true',
+                        help='Append-only event log, evidence clips around every FIRE / FAULT / zone event, health '
+                             'heartbeat, FIRE and FAULT output states, HUD status bar. Off by default.')
+    events.add_argument('--event-dir', type=Path, help='Default results/events/<camera-id> (kept across runs)')
+    events.add_argument('--evidence-pre-s', type=float, default=10., help='Seconds of video kept before an event')
+    events.add_argument('--evidence-post-s', type=float, default=20., help='Seconds recorded after an event')
+    events.add_argument('--evidence-max-s', type=float, default=120., help='Longest single clip')
+    events.add_argument('--no-evidence', action='store_true', help='Event log, heartbeat and outputs only')
+    events.add_argument('--heartbeat-s', type=float, default=10.)
     args = parser.parse_args()
     if not 0 < args.confidence < 1:
         parser.error('--confidence must be between 0 and 1')
@@ -346,7 +364,8 @@ def main():
                                         max_missed=verifier.max_missed, rules=rules,
                                         rules_decide=args.verification == 'fused',
                                         window_unit='processed frames, not seconds')
-    monitor = None
+    monitor = week2 = None
+    week2_floor = None
     if args.zones:
         # Imported only when asked for, so the default viewer does not depend on the zone code.
         sys.path.insert(0, str(ROOT / 'src'))
@@ -395,7 +414,56 @@ def main():
             fire_visibility={k: getattr(monitor.visibility, k) for k in ('lost_s', 'cover_share', 'clear_s', 'grow')}
             if monitor.visibility else None,
             time_unit='seconds (video time, or since start live)', floor_area='not available (no Week 3 calibration)')
-    camera = Video(source) if is_video else Camera(source, backend)
+    tamper_monitor = tamper_cfg = None
+    if args.tamper:
+        sys.path.insert(0, str(ROOT / 'src'))
+        from obstruction.overlay import draw_lines
+        from tamper import ReferenceStore, RobustCamera, TamperMonitor, load_config
+        from tamper.logs import FRAME_COLUMNS as TAMPER_COLUMNS, TamperEventLog, frame_row as tamper_row, session_info
+        from tamper.overlay import draw_banner, tamper_lines
+        if week2 is None:                    # the fire rule needs the Week 2 flame state (WARNING / ALARM)
+            from flame_alarm import RULE_FILE, FlameAlarm
+            week2 = FlameAlarm()
+            week2_floor = min(args.confidence, week2.small_t if week2.small_t is not None else week2.base)
+        tamper_cfg = load_config(args.tamper)
+        references, problems = ReferenceStore(args.reference_dir, args.camera_id).load(tamper_cfg)
+        tamper_monitor = TamperMonitor(tamper_cfg, references, problems)
+        metadata['tamper'] = dict(
+            camera_id=args.camera_id, reference_dir=str(args.reference_dir.resolve()),
+            **session_info(tamper_cfg, references, problems),
+            fire_rule='no LENS_COVERED / DEFOCUSED from contrast loss while the Week 2 flame WARNING or ALARM is on '
+                      '(plus fire_hold_s); logged as visibility reduced during fire',
+            ownership='zone alarms paused while the tamper state is STREAM_LOST, FROZEN, LENS_COVERED or VIEW_CHANGED',
+            note='the flame detector runs on every frame during every fault and its output is never suppressed')
+        print(f'Tamper checks {tamper_cfg.settings_id}: references {sorted(references) or "NONE (state UNCERTAIN)"}'
+              + (f'; problems: {problems}' if problems else ''))
+    reporting = None
+    if args.events:
+        sys.path.insert(0, str(ROOT / 'src'))
+        from reporting import Reporting, add_status_bar, file_version, hud_lines, software_version
+        if week2 is None:                    # FIRE events come from the Week 2 alarm
+            from flame_alarm import RULE_FILE, FlameAlarm
+            week2 = FlameAlarm()
+            week2_floor = min(args.confidence, week2.small_t if week2.small_t is not None else week2.base)
+        settings_parts = [tamper_cfg.settings_id if tamper_cfg else None, file_version(RULE_FILE, 'rule')]
+        versions = dict(software_version=software_version(),
+                        model_version=f'{args.model.stem}-{metadata["model_sha256"][:12]}',
+                        settings_id='+'.join(p for p in settings_parts if p), reference_version=None)
+        event_dir = args.event_dir or ROOT / 'results/events' / args.camera_id
+        reporting = Reporting(event_dir, args.camera_id, versions, args.evidence_pre_s, args.evidence_post_s,
+                              args.evidence_max_s, args.heartbeat_s, evidence=not args.no_evidence)
+        metadata['events'] = dict(folder=str(event_dir.resolve()), versions=versions, **reporting.settings,
+                                  session_id=reporting.log.session_id,
+                                  outputs='FIRE energised on alarm; FAULT normally energised, drops on any fault or '
+                                          'stop (logged to outputs.csv; hardware port not chosen yet)')
+    if is_video:
+        camera = Video(source)
+    elif tamper_monitor:                     # never ends the run when the camera goes away (STREAM_LOST)
+        st = tamper_cfg['stream']
+        camera = RobustCamera(source, backend, lock=tamper_cfg['camera_lock'], retry_first_s=st['retry_first_s'],
+                              retry_max_s=st['retry_max_s'], hung_read_s=st['hung_read_s'])
+    else:
+        camera = Camera(source, backend)
     if is_video:
         metadata['source_fps'] = camera.fps
         metadata['source_sha256'] = hashlib.sha256(Path(source).read_bytes()).hexdigest()
@@ -415,7 +483,7 @@ def main():
                  else contextlib.nullcontext()) as zone_file:
             writer = csv.writer(file)
             header = ['time_local', 'camera_sequence', 'processing_ms', 'detections_xyxy_score', 'video_seconds']
-            writer.writerow(header + (['obstructions_xyxy_score', 'blind_percent'] if two_class else [])
+            columns = (header + (['obstructions_xyxy_score', 'blind_percent'] if two_class else [])
                             + ['persistence_support', 'alarm', *VERIFICATION_COLUMNS]
                             + (['zone_state', 'zone_ms', 'zone_flame_excluded_pct', 'zone_frame_blocked_pct',
                                 'zone_unknown_pct', 'week2_warning', 'week2_alarm', 'zone_fire_visibility_compromised',
@@ -425,6 +493,11 @@ def main():
                                 'zone_deep_ms', 'zone_deep_max_score']
                                + [f'zone_{z.name}_{k}' for z in monitor.config.zones
                                   for k in ('blocked_pct', 'persistent_pct', 'alarm')] if monitor else []))
+            columns += TAMPER_COLUMNS if tamper_monitor else []
+            writer.writerow(columns)
+            tamper_log = TamperEventLog(output / 'tamper_events.csv', tamper_cfg.settings_id) if tamper_monitor else None
+            now_t, last_frame = 0., None
+            week2_out = tamper_out = zone_out = None
             if monitor:
                 zone_writer = csv.writer(zone_file)
                 zone_writer.writerow(['zone', 'start_s', 'end_s', 'duration_s', 'peak_pct', 'mean_pct'])
@@ -448,6 +521,33 @@ def main():
                 if item is None:
                     break
                 sequence, frame = item
+                if frame is None:
+                    # RobustCamera gave no new frame (camera lost / reconnecting): nothing for the flame detector;
+                    # the tamper monitor reports STREAM_LOST and the run continues.
+                    now_t = time.monotonic() - clock
+                    stream = camera.status()
+                    tamper_out = tamper_monitor.update(None, now_t)
+                    tamper_log.write(tamper_out)
+                    if reporting:                # the last flame state is kept: no frame, no new flame result
+                        reporting.step(now_t, None, week2_out, tamper_out, None, stream)
+                    writer.writerow([datetime.now().isoformat(), sequence]
+                                    + [''] * (len(columns) - 2 - len(TAMPER_COLUMNS))
+                                    + tamper_row(tamper_out, 0., stream))
+                    file.flush()
+                    if args.headless:
+                        continue
+                    view = last_frame.copy() if last_frame is not None else np.zeros((480, 640, 3), np.uint8)
+                    view = draw_banner(view, tamper_out)
+                    if reporting:
+                        view = add_status_bar(view, hud_lines(reporting.hud_info(tamper_out, week2_out))
+                                              + tamper_lines(tamper_out, stream, versions=False)[-1:])
+                    else:
+                        view = draw_lines(view, tamper_lines(tamper_out, stream), 0)
+                    cv2.imshow(window, view)
+                    if (cv2.waitKey(1) & 0xff) in (ord('q'), 27):
+                        break
+                    continue
+                last_frame = frame
                 started = time.perf_counter()
                 tensor, scale = prepare(frame, size, args.arch)
                 raw = session.run(None, {session.get_inputs()[0].name: tensor})[0]
@@ -468,21 +568,34 @@ def main():
                                                json.dumps([round(v, 1) for v in r['box']]), int(r['persistent']),
                                                int(r['fused']), json.dumps(r['checks']),
                                                *[r['stats'][k] for k in STATISTICS]])
+                now_t = video_seconds if is_video else time.monotonic() - clock
+                week2_out = None
+                if week2:
+                    alarm_boxes = (decode(raw, frame, scale, week2_floor, args.arch) if not two_class else boxes)
+                    week2_out = week2.update(alarm_boxes, now_t, frame.shape)
+                tamper_out, tamper_cells = None, []
+                if tamper_monitor:
+                    # Reads the undrawn frame and the flame state only; flame boxes and alarms are never changed.
+                    checked = time.perf_counter()
+                    tamper_out = tamper_monitor.update(frame, now_t, bool(week2_out['warning'] or week2_out['alarm']),
+                                                       source_time=None if is_video else camera.source_ms)
+                    tamper_ms = (time.perf_counter() - checked) * 1000
+                    tamper_log.write(tamper_out)
+                    tamper_cells = tamper_row(tamper_out, tamper_ms, None if is_video else camera.status())
                 zone_row = []
                 if monitor:
                     # Undrawn frame; flame boxes are excluded so a flame never counts as an obstruction.
-                    zone_t = video_seconds if is_video else time.monotonic() - clock
-                    alarm_boxes = (decode(raw, frame, scale, week2_floor, args.arch) if not two_class else boxes)
-                    week2_out = week2.update(alarm_boxes, zone_t, frame.shape)
+                    zone_t = now_t
                     checked = time.perf_counter()
-                    zone_out = monitor.update(frame, zone_t, exclude_boxes=boxes, flame=week2_out)
+                    hold = tamper_out['state'] if tamper_out and tamper_out['owns_view'] else None
+                    zone_out = monitor.update(frame, zone_t, exclude_boxes=boxes, flame=week2_out, hold=hold)
                     zone_frame = frame             # undrawn; kept for the blind-zone map image
                     zone_ms = round((time.perf_counter() - checked) * 1000, 3)
                     write_zone_events(zone_out['events'])
                     write_hidden(zone_out['visibility']['events'])
                     zone_file.flush()
                     hidden_file.flush()
-                    learned = zone_out['state'] in ('ready', 'awaiting_confirmation', 'view_changed')
+                    learned = zone_out['state'] in ('ready', 'awaiting_confirmation', 'view_changed', 'tamper_hold')
                     if learned and ready_s is None:     # just learned: save what was learned, for the record
                         references += 1
                         reference = monitor.reference_image()
@@ -506,10 +619,14 @@ def main():
                     for z in monitor.config.zones:
                         r = zone_out['zones'][z.name]
                         zone_row += [round(r['blocked_pct'], 3), round(r['persistent_pct'], 3), int(r['active'])]
+                if reporting:                        # reads the results above; changes none of them
+                    reporting.step(now_t, frame, week2_out, tamper_out, zone_out if monitor else None,
+                                   None if is_video else camera.status(), detections=boxes,
+                                   processing_ms=milliseconds)
                 writer.writerow([datetime.now().isoformat(), sequence, round(milliseconds, 2),
                                  json.dumps(boxes.tolist()), video_seconds]
                                 + ([json.dumps(obstructions.tolist()), round(blind, 2)] if two_class else [])
-                                + [support, '' if alarm is None else int(alarm), *summary] + zone_row)
+                                + [support, '' if alarm is None else int(alarm), *summary] + zone_row + tamper_cells)
                 if verifier:
                     track_file.flush()
                 file.flush()
@@ -561,10 +678,24 @@ def main():
                     lines.append((f'zones {zone_ms:.1f} ms | flame areas excluded from obstruction | '
                                   'image-space % only', (200, 200, 200)))
                     frame = draw_lines(frame, lines, frame.shape[0] - 10 - 22 * len(lines))
+                if tamper_monitor:
+                    frame = draw_banner(frame, tamper_out)
+                    stream_now = None if is_video else camera.status()
+                    if not reporting:                # with --events the details go in the status bar below
+                        frame = draw_lines(frame, tamper_lines(tamper_out, stream_now), 125)
+                if reporting:
+                    frame = add_status_bar(frame, hud_lines(reporting.hud_info(tamper_out, week2_out,
+                                                                               zone_out if monitor else None))
+                                           + (tamper_lines(tamper_out, stream_now, versions=False)[-1:] if tamper_monitor else []))
                 cv2.imshow(window, frame)
                 key = cv2.waitKey(1) & 0xff
                 if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                     break
+                if tamper_monitor and key == ord('k'):
+                    tamper_monitor.acknowledge()     # operator OK after a fault (states.recover_needs_operator)
+                    if reporting:
+                        reporting.operator(now_t, 'camera fault acknowledged (K)')
+                    print(f'Operator acknowledged the camera at {now_t:.1f} s')
                 if monitor and key == ord('r'):
                     write_zone_events(monitor.relearn(zone_t))
                     print(f'Re-learning the empty scene at {zone_t:.1f} s')
@@ -580,6 +711,9 @@ def main():
                     if not cv2.imwrite(str(path), frame):
                         raise RuntimeError(f'Could not save screenshot to {path}')
                     print(f'Saved {path}')
+            if tamper_monitor:
+                tamper_log.finish(tamper_monitor.close(now_t))
+                tamper_log.close()
             if monitor:
                 write_zone_events(monitor.close(zone_t))   # an alarm still open at the end is logged too
                 if monitor.visibility:
@@ -588,6 +722,8 @@ def main():
                 if monitor.blind_map is not None:
                     monitor.blind_map.save(output, zone_frame)   # zone blind-zone map: blind_map.json/.png
     finally:
+        if reporting:                        # also on an error: outputs de-energised, evidence and log closed
+            reporting.close(locals().get('now_t', 0.) or 0., locals().get('tamper_out'), locals().get('week2_out'))
         if monitor and hasattr(monitor.detector, 'close'):
             monitor.detector.close()         # finish the DINOv2 worker cleanly
         camera.close()

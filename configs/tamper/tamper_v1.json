@@ -1,0 +1,61 @@
+{
+  "_comment": "Week 5 camera tamper / health checks. ONE declared set of values for every camera (no per-site tuning). The settings ID is settings_name + the first 8 hex of the SHA256 of this file's values, logged with every result. Change a value -> new settings_name. See docs/WEEK5_TAMPER.md for what each value means and where it comes from. Starting values, to be confirmed on the real-camera tests (tune on half of the clips, report on the other half).",
+  "settings_name": "tamper_v1",
+  "analysis_width": 320,
+  "hfov_deg": 62.0,
+  "grid": {"cols": 8, "rows": 6},
+
+  "stream": {
+    "lost_after_s": 2.0,
+    "retry_first_s": 1.0,
+    "retry_max_s": 30.0,
+    "hung_read_s": 5.0
+  },
+  "frozen": {
+    "identical_s": 2.0,
+    "noise_ratio": 0.15,
+    "noise_s": 10.0,
+    "min_baseline_noise": 0.3
+  },
+  "brightness": {
+    "dark_mean": 25.0,
+    "bright_saturated_share": 0.4,
+    "bright_mean": 235.0,
+    "bright_on_s": 10.0,
+    "dark_policy": "uncertain",
+    "dark_fault_after_s": null
+  },
+  "cover": {
+    "cell_edge_ratio": 0.2,
+    "cell_max_std": 12.0,
+    "min_reference_cell_edge": 4.0,
+    "share": 0.3,
+    "must_touch_border": true,
+    "on_s": 3.0
+  },
+  "focus": {
+    "sharpness_ratio": 0.35,
+    "on_s": 10.0
+  },
+  "moved": {
+    "shift_deg": 1.0,
+    "angle_deg": 1.0,
+    "scale_change": 0.02,
+    "check_s": 0.2,
+    "on_s": 3.0,
+    "unknown_s": 30.0
+  },
+  "states": {
+    "off_s": 2.0,
+    "pending_s": 1.0,
+    "recover_s": 10.0,
+    "recover_needs_operator": false,
+    "uncertain_fault_after_s": 300.0,
+    "fire_hold_s": 5.0
+  },
+  "camera_lock": {
+    "auto_exposure": true,
+    "auto_focus": true,
+    "auto_white_balance": true
+  }
+}

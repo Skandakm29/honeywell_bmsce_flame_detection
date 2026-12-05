@@ -79,3 +79,8 @@ results/**/*.jpg
 /results/yolov9_lab_reported_results.json
 /results/yolov9_engineering_checks.json
 /experiments/yolov9_flame/YOLOv9_Flame_Fresh_v2.ipynb
+# Week 5: approved reference views are site data (kept on the device / backup, not in Git); tamper run logs
+/references/
+/results/tamper_live/
+/results/tamper_eval/
+/results/events/
